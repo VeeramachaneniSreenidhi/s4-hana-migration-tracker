@@ -1,0 +1,122 @@
+[
+  {
+    "name": "Z_SD_BILLING_LIST_OLD",
+    "type": "REPORT",
+    "description": "Legacy billing list report, replaced by standard output management",
+    "loc": 820,
+    "last_used_days": 540,
+    "exec_count": 0,
+    "complexity_score": 4,
+    "references": ["VBRK", "VBRP"]
+  },
+  {
+    "name": "Z_MM_MATERIAL_EXPORT",
+    "type": "REPORT",
+    "description": "Exports material master data to a flat file for the warehouse team",
+    "loc": 310,
+    "last_used_days": 12,
+    "exec_count": 146,
+    "complexity_score": 3,
+    "references": ["MARA", "MAKT"]
+  },
+  {
+    "name": "Z_MM_MATNR_VALIDATE",
+    "type": "FUNCTION_MODULE",
+    "description": "Validates legacy material numbers against an 18-character field length",
+    "loc": 95,
+    "last_used_days": 3,
+    "exec_count": 2210,
+    "complexity_score": 2,
+    "references": ["MARA"]
+  },
+  {
+    "name": "Z_FI_OPEN_ITEMS_RECON",
+    "type": "REPORT",
+    "description": "Reconciles open items against the legacy general ledger",
+    "loc": 1240,
+    "last_used_days": 2,
+    "exec_count": 58,
+    "complexity_score": 4,
+    "references": ["BSID", "BSIK", "SKA1"]
+  },
+  {
+    "name": "Z_BP_CUSTOMER_SYNC",
+    "type": "BAPI_WRAPPER",
+    "description": "Calls BAPI_CUSTOMER_CREATEFROMDATA for customer sync from the CRM system",
+    "loc": 460,
+    "last_used_days": 30,
+    "exec_count": 9800,
+    "complexity_score": 3,
+    "references": ["BAPI_CUSTOMER_CREATEFROMDATA", "KNA1"]
+  },
+  {
+    "name": "Z_BP_VENDOR_LEGACY_API",
+    "type": "BAPI_WRAPPER",
+    "description": "Wrapper around a deprecated vendor BAPI, no longer called by any interface",
+    "loc": 215,
+    "last_used_days": 900,
+    "exec_count": 0,
+    "complexity_score": 2,
+    "references": ["BAPI_VENDOR_CREATE", "LFA1"]
+  },
+  {
+    "name": "Y_SD_PRICING_ENHANCE",
+    "type": "ENHANCEMENT",
+    "description": "Customer exit adding a surcharge to pricing conditions for export orders",
+    "loc": 140,
+    "last_used_days": 1,
+    "exec_count": 5120,
+    "complexity_score": 2,
+    "references": ["KONV", "VBAP"]
+  },
+  {
+    "name": "Y_SD_INVOICE_SMARTFORM",
+    "type": "SMARTFORM",
+    "description": "Invoice print form with a custom footer and tax block",
+    "loc": 380,
+    "last_used_days": 7,
+    "exec_count": 840,
+    "complexity_score": 4,
+    "references": ["VBRK", "VBRP", "ZTAX_CODES"]
+  },
+  {
+    "name": "Z_QM_INSPECTION_CHECK",
+    "type": "FUNCTION_MODULE",
+    "description": "Checks inspection lot results against plant specifications",
+    "loc": 170,
+    "last_used_days": 15,
+    "exec_count": 330,
+    "complexity_score": 2,
+    "references": ["QALS", "QAVE"]
+  },
+  {
+    "name": "Z_PP_ORDER_CONFIRM_BATCH",
+    "type": "REPORT",
+    "description": "Batch job confirming production orders from the shop floor",
+    "loc": 690,
+    "last_used_days": 4,
+    "exec_count": 365,
+    "complexity_score": 3,
+    "references": ["AFKO", "AFRU"]
+  },
+  {
+    "name": "Y_HR_TIME_CALC_CLASS",
+    "type": "CLASS",
+    "description": "Helper class computing working-time deductions for time evaluation",
+    "loc": 530,
+    "last_used_days": 45,
+    "exec_count": 1200,
+    "complexity_score": 3,
+    "references": ["PA0007", "PA2001"]
+  },
+  {
+    "name": "Z_LOG_ARCHIVE_STAGING",
+    "type": "REPORT",
+    "description": "Stages archived change-log entries into a custom table before purge",
+    "loc": 260,
+    "last_used_days": 400,
+    "exec_count": 3,
+    "complexity_score": 2,
+    "references": ["ZLOG_STAGE"]
+  }
+]
