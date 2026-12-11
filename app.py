@@ -9,6 +9,7 @@ tests use so they never touch the demo files:
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -17,7 +18,7 @@ import streamlit as st
 from src import approval
 from src.agent import DEFAULT_INVENTORY, DEFAULT_RULES, ROOT, run_pipeline
 from src.approval import ApprovalError
-from src.audit import DEFAULT_AUDIT_PATH
+from src.audit import DEFAULT_AUDIT_PATH, read_recent, table_row
 from src.tools import build_plan_items, write_plan
 
 APPROVALS_PATH = Path(os.environ.get("MIGRATION_APPROVALS", approval.DEFAULT_APPROVALS_PATH))
@@ -211,11 +212,15 @@ def _plan_section() -> None:
 
 def _audit_section() -> None:
     st.subheader("Audit log")
-    if not AUDIT_PATH.exists():
+    records = read_recent(AUDIT_PATH, AUDIT_TAIL_LINES)
+    if not records:
         st.info("No audit entries yet.")
         return
-    lines = AUDIT_PATH.read_text(encoding="utf-8").splitlines()[-AUDIT_TAIL_LINES:]
-    st.code("\n".join(lines), language="json")
+    st.caption(f"Last {len(records)} entries, newest first.")
+    st.dataframe([table_row(r) for r in records], hide_index=True)
+    with st.expander("Raw JSON"):
+        raw = "\n".join(json.dumps(r, ensure_ascii=False) for r in records)
+        st.code(raw, language="json")
 
 
 def main() -> None:

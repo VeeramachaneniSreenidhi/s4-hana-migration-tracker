@@ -52,7 +52,8 @@ def test_app_starts_without_errors(env):
 def test_run_agent_shows_results_and_pending_retires(env):
     at = _run_agent(_app())
     assert not at.exception
-    assert len(at.dataframe) == 1
+    results_table = at.dataframe[0].value
+    assert len(results_table) == 12
     assert len(_retire_ids(env)) == 2
     approve_buttons = [b for b in at.button if b.label == "Approve"]
     assert len(approve_buttons) == 2
@@ -117,15 +118,29 @@ def test_plan_written_after_all_approvals_and_downloadable(env):
     assert any(b.label == "Download plan" for b in at.get("download_button"))
 
 
-def test_audit_section_shows_last_20_lines(env):
+def test_audit_table_shows_last_20_newest_first(env):
     at = _run_agent(_app())
     assert not at.exception
-    (block,) = [c for c in at.code]
-    shown = block.value.splitlines()
-    total = len(env["audit"].read_text(encoding="utf-8").splitlines())
-    assert total > 20
+    lines = env["audit"].read_text(encoding="utf-8").splitlines()
+    assert len(lines) > 20
+
+    audit_table = at.dataframe[-1].value
+    assert len(audit_table) == 20
+    assert list(audit_table.columns) == [
+        "time", "step", "tool", "object", "decision", "approval_state", "approver",
+    ]
+    newest = json.loads(lines[-1])
+    assert audit_table.iloc[0]["tool"] == newest["tool"]
+    assert audit_table.iloc[0]["time"] == newest["timestamp"]
+
+
+def test_audit_raw_json_is_in_expander_and_matches_table(env):
+    at = _run_agent(_app())
+    assert not at.exception
+    (raw,) = [c for c in at.code]
+    shown = raw.value.splitlines()
     assert len(shown) == 20
-    assert shown == env["audit"].read_text(encoding="utf-8").splitlines()[-20:]
+    assert json.loads(shown[0])["tool"] == json.loads(env["audit"].read_text(encoding="utf-8").splitlines()[-1])["tool"]
 
 
 def test_reset_demo_clears_store_audit_and_plan(env):

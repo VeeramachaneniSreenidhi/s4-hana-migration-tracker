@@ -70,3 +70,36 @@ def log_event(
 def _is_secret_key(key: str) -> bool:
     lowered = key.lower()
     return any(part in lowered for part in SECRET_KEY_PARTS)
+
+
+def read_recent(path: Path | str, limit: int = 20) -> list[dict[str, Any]]:
+    """Return the last `limit` audit records, newest first.
+
+    Lines that are not valid JSON are skipped rather than breaking the view.
+    """
+    target = Path(path)
+    if not target.exists():
+        return []
+    records = []
+    for line in target.read_text(encoding="utf-8").splitlines()[-limit:]:
+        try:
+            records.append(json.loads(line))
+        except json.JSONDecodeError:
+            continue
+    return list(reversed(records))
+
+
+def table_row(record: dict[str, Any]) -> dict[str, Any]:
+    """Flatten one audit record into the columns shown in the UI table."""
+    inputs = record.get("input_summary") or {}
+    obj = inputs.get("name") or inputs.get("subject") or "-"
+    approver = inputs.get("approver") or "-"
+    return {
+        "time": record.get("timestamp", ""),
+        "step": record.get("step", ""),
+        "tool": record.get("tool", ""),
+        "object": obj,
+        "decision": record.get("decision") or "-",
+        "approval_state": record.get("approval_state", ""),
+        "approver": approver,
+    }

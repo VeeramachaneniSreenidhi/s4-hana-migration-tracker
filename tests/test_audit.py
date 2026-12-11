@@ -89,3 +89,51 @@ def test_invalid_approval_state_is_rejected(tmp_path):
     with pytest.raises(ValueError, match="approval_state"):
         log_event(1, "write_plan", {}, {}, None, "maybe", path=path)
     assert not path.exists()
+
+
+def test_read_recent_returns_last_n_newest_first(tmp_path):
+    from src.audit import read_recent
+
+    path = tmp_path / "audit.jsonl"
+    for i in range(25):
+        log_event(i, "t", {"name": f"Z_{i}"}, {}, None, "not_required", path=path)
+    recent = read_recent(path, limit=20)
+    assert len(recent) == 20
+    assert [r["step"] for r in recent][:2] == [24, 23]
+    assert recent[-1]["step"] == 5
+
+
+def test_read_recent_handles_missing_file_and_bad_lines(tmp_path):
+    from src.audit import read_recent
+
+    assert read_recent(tmp_path / "nope.jsonl") == []
+    path = tmp_path / "audit.jsonl"
+    log_event(1, "t", {}, {}, None, "not_required", path=path)
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write("not json\n")
+    assert len(read_recent(path)) == 1
+
+
+def test_table_row_picks_object_and_approver():
+    from src.audit import table_row
+
+    approval_row = table_row({
+        "timestamp": "2026-12-11T10:00:00+00:00",
+        "step": "approval",
+        "tool": "approval.approve",
+        "input_summary": {"subject": "Z_OLD", "approver": "Asha Keyes"},
+        "decision": "retire",
+        "approval_state": "approved",
+    })
+    assert approval_row["object"] == "Z_OLD"
+    assert approval_row["approver"] == "Asha Keyes"
+    assert approval_row["decision"] == "retire"
+
+    load_row = table_row({
+        "timestamp": "t", "step": "load", "tool": "load_inventory",
+        "input_summary": {"inventory_path": "x"}, "decision": None,
+        "approval_state": "not_required",
+    })
+    assert load_row["object"] == "-"
+    assert load_row["approver"] == "-"
+    assert load_row["decision"] == "-"
