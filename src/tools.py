@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from src import approval
-from src.approval import DEFAULT_APPROVALS_PATH, ApprovalError, plan_hash
+from src.approval import APPROVED, DEFAULT_APPROVALS_PATH, PENDING, ApprovalError, plan_hash
 from src.audit import DEFAULT_AUDIT_PATH
 
 MAX_BATCH_OBJECTS = 500
@@ -21,6 +21,8 @@ WAVE_BY_LABEL = {
     "keep": "Wave 1 Quick Keep",
     "adapt": "Wave 2 Adapt",
 }
+# Objects whose retire was rejected are kept and listed for review.
+REVIEW_WAVE = "Retire rejected - keep for review"
 # Effort model: base hours per label plus hours per complexity point.
 EFFORT_BASE_HOURS = {"retire": 0.5, "keep": 1.0, "adapt": 4.0}
 EFFORT_PER_COMPLEXITY = {"retire": 0.5, "keep": 1.0, "adapt": 2.0}
@@ -176,6 +178,49 @@ def estimate_effort(classification: str, complexity_score: float) -> dict[str, A
     }
 
 
+def build_plan_items(
+    items: list[dict[str, Any]],
+    approvals_path: Path | str = DEFAULT_APPROVALS_PATH,
+) -> list[dict[str, Any]]:
+    """Turn agent results into plan items, using the retire decisions.
+
+    - Retire with an APPROVED decision stays a retire.
+    - Retire with a REJECTED decision becomes a keep in REVIEW_WAVE, with
+      the rejection reason, so the plan can be written.
+    - Any retire still PENDING raises: a plan cannot be requested until
+      every retire is decided.
+    """
+    plan: list[dict[str, Any]] = []
+    for item in items:
+        if item["label"] != "retire":
+            plan.append(dict(item))
+            continue
+
+        record = approval.get(item["approval_id"], approvals_path)
+        if record["status"] == PENDING:
+            raise ApprovalError(
+                f"retire of {item['name']!r} is still PENDING; decide it first",
+                record["id"],
+            )
+        if record["status"] == APPROVED:
+            plan.append(dict(item))
+            continue
+
+        effort = estimate_effort("keep", item["complexity_score"])
+        plan.append(
+            {
+                **item,
+                "label": "keep",
+                "wave": REVIEW_WAVE,
+                "effort_hours": effort["effort_hours"],
+                "reason": (
+                    f"Retire rejected by {record['approver']}: {record['reason']}"
+                ),
+            }
+        )
+    return plan
+
+
 def write_plan(
     classified_items: list[dict[str, Any]],
     output_path: str,
@@ -226,23 +271,38 @@ def write_plan(
                 path=approvals_path, audit_path=audit_path,
             )
 
+    for item in classified_items:
+        counts[item["label"]] += 1
+    main_rows = [i for i in classified_items if i["wave"] != REVIEW_WAVE]
+    review_rows = [i for i in classified_items if i["wave"] == REVIEW_WAVE]
+
+    lines = ["# Migration Plan", ""] + _plan_table(main_rows)
+    if review_rows:
+        lines += ["", "## Retire rejected - keep for review", ""]
+        lines += _plan_table(review_rows)
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return {
+        "output_path": str(path),
+        "total": len(classified_items),
+        "review": len(review_rows),
+        **counts,
+    }
+
+
+def _plan_table(rows: list[dict[str, Any]]) -> list[str]:
     lines = [
-        "# Migration Plan",
-        "",
         "| Object | Label | Wave | Effort (h) | Reason |",
         "|---|---|---|---|---|",
     ]
-    for item in classified_items:
+    for item in rows:
         reason = str(item["reason"]).strip()
-        counts[item["label"]] += 1
         lines.append(
             f"| {item['name']} | {item['label']} | {item['wave']} | "
             f"{item['effort_hours']} | {reason} |"
         )
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return {"output_path": str(path), "total": len(classified_items), **counts}
+    return lines
 
 
 def _load_rules(rules_path: str) -> list[dict[str, Any]]:

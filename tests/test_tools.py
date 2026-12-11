@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from src import approval
 from src.approval import ApprovalError, approve, get, reject
 from src.tools import (
     MAX_BATCH_OBJECTS,
@@ -293,4 +294,90 @@ def test_write_plan_needs_approved_retire_for_retire_items(tmp_path):
     plan_id = _approved_plan_id(items, out, stores)
     with pytest.raises(ApprovalError, match="retire"):
         write_plan(items, str(out), approval_id=plan_id, **stores)
+    assert not out.exists()
+
+
+# --- build_plan_items and review section ---------------------------------
+
+from src.tools import REVIEW_WAVE, build_plan_items  # noqa: E402
+
+
+def _agent_item(name, label, approval_id=None, complexity=2):
+    effort = estimate_effort(label, complexity)
+    return {
+        "name": name,
+        "type": "REPORT",
+        "complexity_score": complexity,
+        "label": label,
+        "rule_ids": [],
+        "reason": f"{name} reason",
+        "wave": effort["wave"],
+        "effort_hours": effort["effort_hours"],
+        "approval_id": approval_id,
+    }
+
+
+def test_build_plan_items_refuses_while_retire_pending(tmp_path):
+    stores = _stores(tmp_path)
+    rid = approval.request("retire", "Z_OLD", path=stores["approvals_path"], audit_path=stores["audit_path"])["id"]
+    items = [_agent_item("Z_OLD", "retire", approval_id=rid)]
+    with pytest.raises(ApprovalError, match="still PENDING"):
+        build_plan_items(items, stores["approvals_path"])
+
+
+def test_build_plan_items_moves_rejected_retire_to_review(tmp_path):
+    stores = _stores(tmp_path)
+    rid = approval.request("retire", "Z_OLD", path=stores["approvals_path"], audit_path=stores["audit_path"])["id"]
+    reject(rid, "Lead Architect", "Still used by month-end", path=stores["approvals_path"], audit_path=stores["audit_path"])
+    built = build_plan_items([_agent_item("Z_OLD", "retire", approval_id=rid)], stores["approvals_path"])
+    assert built[0]["label"] == "keep"
+    assert built[0]["wave"] == REVIEW_WAVE
+    assert "Still used by month-end" in built[0]["reason"]
+    assert built[0]["effort_hours"] == estimate_effort("keep", 2)["effort_hours"]
+
+
+def test_approve_one_reject_one_plan_writes_with_rejected_in_review(tmp_path):
+    out = tmp_path / "plan.md"
+    stores = _stores(tmp_path)
+    store, audit = stores["approvals_path"], stores["audit_path"]
+    keep_id = approval.request("retire", "Z_APPROVED", path=store, audit_path=audit)["id"]
+    drop_id = approval.request("retire", "Z_REJECTED", path=store, audit_path=audit)["id"]
+    approval.approve(keep_id, "Lead Architect", path=store, audit_path=audit)
+    reject(drop_id, "Lead Architect", "Needed for audit trail", path=store, audit_path=audit)
+
+    agent_items = [
+        _agent_item("Z_APPROVED", "retire", approval_id=keep_id),
+        _agent_item("Z_REJECTED", "retire", approval_id=drop_id),
+        _agent_item("Y_ACTIVE", "keep"),
+    ]
+    plan_items = build_plan_items(agent_items, store)
+
+    with pytest.raises(ApprovalError) as exc:
+        write_plan(plan_items, str(out), **stores)
+    approve(exc.value.approval_id, "Lead Architect", path=store, audit_path=audit)
+
+    summary = write_plan(plan_items, str(out), approval_id=exc.value.approval_id, **stores)
+    assert summary["retire"] == 1
+    assert summary["review"] == 1
+
+    text = out.read_text(encoding="utf-8")
+    main_part, review_part = text.split("## Retire rejected - keep for review")
+    assert "| Z_APPROVED | retire | Wave 0 Retire |" in main_part
+    assert "Z_REJECTED" not in main_part
+    assert "| Z_REJECTED | keep | Retire rejected - keep for review |" in review_part
+    assert "Needed for audit trail" in review_part
+
+
+def test_any_change_to_plan_items_invalidates_plan_approval(tmp_path):
+    out = tmp_path / "plan.md"
+    stores = _stores(tmp_path)
+    items = [_item("keep", name="Z_A")]
+    with pytest.raises(ApprovalError) as exc:
+        write_plan(items, str(out), **stores)
+    approve(exc.value.approval_id, "Lead Architect",
+            path=stores["approvals_path"], audit_path=stores["audit_path"])
+
+    changed = [{**items[0], "reason": "decision changed"}]
+    with pytest.raises(ApprovalError, match="plan changed"):
+        write_plan(changed, str(out), approval_id=exc.value.approval_id, **stores)
     assert not out.exists()

@@ -18,7 +18,7 @@ from src import approval
 from src.agent import DEFAULT_INVENTORY, DEFAULT_RULES, ROOT, run_pipeline
 from src.approval import ApprovalError
 from src.audit import DEFAULT_AUDIT_PATH
-from src.tools import write_plan
+from src.tools import build_plan_items, write_plan
 
 APPROVALS_PATH = Path(os.environ.get("MIGRATION_APPROVALS", approval.DEFAULT_APPROVALS_PATH))
 AUDIT_PATH = Path(os.environ.get("MIGRATION_AUDIT", DEFAULT_AUDIT_PATH))
@@ -76,16 +76,22 @@ def _decide_retire(record: dict, action: str, reason: str = "") -> bool:
     return True
 
 
-def _request_plan() -> None:
+def _request_plan() -> bool:
+    try:
+        plan_items = build_plan_items(_plan_items(), APPROVALS_PATH)
+    except ApprovalError as exc:
+        st.error(f"Plan not requested: {exc}")
+        return False
     record = approval.request(
         "write_plan",
         str(PLAN_PATH),
-        plan_digest=approval.plan_hash(_plan_items(), str(PLAN_PATH)),
+        plan_digest=approval.plan_hash(plan_items, str(PLAN_PATH)),
         path=APPROVALS_PATH,
         audit_path=AUDIT_PATH,
     )
     st.session_state["plan_id"] = record["id"]
     st.session_state.pop("plan_bytes", None)
+    return True
 
 
 def _decide_plan(action: str, reason: str = "") -> bool:
@@ -103,8 +109,11 @@ def _decide_plan(action: str, reason: str = "") -> bool:
 
 def _write_plan() -> None:
     try:
+        # Rebuilt from the current decisions: if they changed, the plan hash
+        # no longer matches the approved request and the write is refused.
+        plan_items = build_plan_items(_plan_items(), APPROVALS_PATH)
         write_plan(
-            _plan_items(),
+            plan_items,
             str(PLAN_PATH),
             approval_id=st.session_state["plan_id"],
             approvals_path=APPROVALS_PATH,
@@ -167,8 +176,8 @@ def _plan_section() -> None:
     has_items = bool(_plan_items())
 
     if st.button("Request plan approval", disabled=not has_items):
-        _request_plan()
-        st.rerun()
+        if _request_plan():
+            st.rerun()
     if not has_items:
         st.caption("Run the agent before requesting plan approval.")
 

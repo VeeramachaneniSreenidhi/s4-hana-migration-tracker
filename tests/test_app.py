@@ -91,6 +91,8 @@ def test_write_plan_refuses_until_plan_approved(env):
     at.text_input(key="approver").input("Lead Architect").run()
     assert _button(at, "Write plan").disabled
 
+    for retire_id in _retire_ids(env):
+        at.button(key=f"approve_{retire_id}").click().run()
     _button(at, "Request plan approval").click().run()
     assert not _button(at, "Write plan").disabled
     _button(at, "Write plan").click().run()
@@ -141,3 +143,32 @@ def test_reset_demo_clears_store_audit_and_plan(env):
     assert not env["audit"].exists()
     assert not env["plan"].exists()
     assert "plan_bytes" not in at.session_state
+
+
+def test_plan_requires_all_retires_decided(env):
+    at = _run_agent(_app())
+    _button(at, "Request plan approval").click().run()
+    assert any("still PENDING" in e.value for e in at.error)
+    assert "plan_id" not in at.session_state
+
+
+def test_approve_one_reject_one_then_plan_writes_with_review_section(env):
+    at = _run_agent(_app())
+    at.text_input(key="approver").input("Lead Architect").run()
+    first, second = _retire_ids(env)
+    at.button(key=f"approve_{first}").click().run()
+    at.text_input(key=f"reason_{second}").input("Still needed for the audit trail").run()
+    at.button(key=f"reject_{second}").click().run()
+    assert approval.get(first, env["approvals"])["status"] == "APPROVED"
+    assert approval.get(second, env["approvals"])["status"] == "REJECTED"
+
+    _button(at, "Request plan approval").click().run()
+    assert not at.error
+    _button(at, "Approve plan").click().run()
+    _button(at, "Write plan").click().run()
+
+    assert not any("Plan not written" in e.value for e in at.error)
+    text = env["plan"].read_text(encoding="utf-8")
+    assert "## Retire rejected - keep for review" in text
+    review = text.split("## Retire rejected - keep for review")[1]
+    assert "Still needed for the audit trail" in review

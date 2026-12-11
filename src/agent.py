@@ -137,6 +137,7 @@ def run_pipeline(
             {
                 "name": obj["name"],
                 "type": obj["type"],
+                "complexity_score": obj["complexity_score"],
                 "label": classification["label"],
                 "rule_ids": classification["rule_ids"],
                 "reason": classification["reason"],
