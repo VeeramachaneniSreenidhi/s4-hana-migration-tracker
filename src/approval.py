@@ -159,6 +159,13 @@ def list_pending(path: Path | str = DEFAULT_APPROVALS_PATH) -> list[dict[str, An
     return [record for record in _load(path) if record["status"] == PENDING]
 
 
+def list_requests(
+    kind: str | None = None, path: Path | str = DEFAULT_APPROVALS_PATH
+) -> list[dict[str, Any]]:
+    """Return every request in the store, optionally filtered by kind."""
+    return [r for r in _load(path) if kind is None or r["kind"] == kind]
+
+
 def require_approved(
     approval_id: str | None,
     kind: str,

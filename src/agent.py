@@ -136,6 +136,7 @@ def run_pipeline(
         items.append(
             {
                 "name": obj["name"],
+                "type": obj["type"],
                 "label": classification["label"],
                 "rule_ids": classification["rule_ids"],
                 "reason": classification["reason"],

@@ -1,0 +1,143 @@
+import json
+from pathlib import Path
+
+import pytest
+from streamlit.testing.v1 import AppTest
+
+from src import approval
+
+ROOT = Path(__file__).resolve().parent.parent
+APP = str(ROOT / "app.py")
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    paths = {
+        "approvals": tmp_path / "approvals.json",
+        "audit": tmp_path / "audit.jsonl",
+        "plan": tmp_path / "out" / "plan.md",
+    }
+    monkeypatch.setenv("MIGRATION_APPROVALS", str(paths["approvals"]))
+    monkeypatch.setenv("MIGRATION_AUDIT", str(paths["audit"]))
+    monkeypatch.setenv("MIGRATION_PLAN", str(paths["plan"]))
+    return paths
+
+
+def _app():
+    at = AppTest.from_file(APP, default_timeout=30)
+    at.run()
+    return at
+
+
+def _button(at, label):
+    return next(b for b in at.button if b.label == label)
+
+
+def _retire_ids(env):
+    records = json.loads(env["approvals"].read_text(encoding="utf-8"))
+    return [r["id"] for r in records if r["kind"] == "retire"]
+
+
+def _run_agent(at):
+    _button(at, "Run agent").click().run()
+    return at
+
+
+def test_app_starts_without_errors(env):
+    at = _app()
+    assert not at.exception
+    assert at.text_input(key="approver") is not None
+
+
+def test_run_agent_shows_results_and_pending_retires(env):
+    at = _run_agent(_app())
+    assert not at.exception
+    assert len(at.dataframe) == 1
+    assert len(_retire_ids(env)) == 2
+    approve_buttons = [b for b in at.button if b.label == "Approve"]
+    assert len(approve_buttons) == 2
+
+
+def test_approve_without_approver_is_refused(env):
+    at = _run_agent(_app())
+    retire_id = _retire_ids(env)[0]
+    at.button(key=f"approve_{retire_id}").click().run()
+    assert any("approver name" in e.value for e in at.error)
+    records = json.loads(env["approvals"].read_text(encoding="utf-8"))
+    assert all(r["status"] == "PENDING" for r in records)
+
+
+def test_approve_with_approver_records_decision(env):
+    at = _run_agent(_app())
+    at.text_input(key="approver").input("Asha Keyes").run()
+    retire_id = _retire_ids(env)[0]
+    at.button(key=f"approve_{retire_id}").click().run()
+    record = approval.get(retire_id, env["approvals"])
+    assert record["status"] == "APPROVED"
+    assert record["approver"] == "Asha Keyes"
+
+
+def test_reject_without_reason_is_refused(env):
+    at = _run_agent(_app())
+    at.text_input(key="approver").input("Lead Architect").run()
+    retire_id = _retire_ids(env)[0]
+    at.button(key=f"reject_{retire_id}").click().run()
+    assert any("reason" in e.value for e in at.error)
+    assert approval.get(retire_id, env["approvals"])["status"] == "PENDING"
+
+
+def test_write_plan_refuses_until_plan_approved(env):
+    at = _run_agent(_app())
+    at.text_input(key="approver").input("Lead Architect").run()
+    assert _button(at, "Write plan").disabled
+
+    _button(at, "Request plan approval").click().run()
+    assert not _button(at, "Write plan").disabled
+    _button(at, "Write plan").click().run()
+
+    assert any("Plan not written" in e.value for e in at.error)
+    assert not env["plan"].exists()
+
+
+def test_plan_written_after_all_approvals_and_downloadable(env):
+    at = _run_agent(_app())
+    at.text_input(key="approver").input("Lead Architect").run()
+    for retire_id in _retire_ids(env):
+        at.button(key=f"approve_{retire_id}").click().run()
+
+    _button(at, "Request plan approval").click().run()
+    _button(at, "Approve plan").click().run()
+    assert approval.get(at.session_state["plan_id"], env["approvals"])["status"] == "APPROVED"
+
+    _button(at, "Write plan").click().run()
+    assert env["plan"].exists()
+    assert "Migration Plan" in env["plan"].read_text(encoding="utf-8")
+    assert any(b.label == "Download plan" for b in at.get("download_button"))
+
+
+def test_audit_section_shows_last_20_lines(env):
+    at = _run_agent(_app())
+    assert not at.exception
+    (block,) = [c for c in at.code]
+    shown = block.value.splitlines()
+    total = len(env["audit"].read_text(encoding="utf-8").splitlines())
+    assert total > 20
+    assert len(shown) == 20
+    assert shown == env["audit"].read_text(encoding="utf-8").splitlines()[-20:]
+
+
+def test_reset_demo_clears_store_audit_and_plan(env):
+    at = _run_agent(_app())
+    at.text_input(key="approver").input("Lead Architect").run()
+    for retire_id in _retire_ids(env):
+        at.button(key=f"approve_{retire_id}").click().run()
+    _button(at, "Request plan approval").click().run()
+    _button(at, "Approve plan").click().run()
+    _button(at, "Write plan").click().run()
+    assert env["approvals"].exists() and env["audit"].exists() and env["plan"].exists()
+
+    _button(at, "Reset demo").click().run()
+    assert not env["approvals"].exists()
+    assert not env["audit"].exists()
+    assert not env["plan"].exists()
+    assert "plan_bytes" not in at.session_state
