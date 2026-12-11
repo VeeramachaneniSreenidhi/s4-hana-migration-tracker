@@ -3,6 +3,7 @@ from pathlib import Path
 
 import pytest
 
+from src.approval import ApprovalError, approve, get, reject
 from src.tools import (
     MAX_BATCH_OBJECTS,
     classify_object,
@@ -204,10 +205,30 @@ def _item(label="keep", reason="ok", name="Z_A"):
     }
 
 
+def _stores(tmp_path):
+    return {
+        "approvals_path": tmp_path / "approvals.json",
+        "audit_path": tmp_path / "audit.jsonl",
+    }
+
+
+def _approved_plan_id(items, out, stores):
+    """Request a plan approval, approve it, and return the approval id."""
+    with pytest.raises(ApprovalError) as exc:
+        write_plan(items, str(out), **stores)
+    approve(
+        exc.value.approval_id, "Lead Architect",
+        path=stores["approvals_path"], audit_path=stores["audit_path"],
+    )
+    return exc.value.approval_id
+
+
 def test_write_plan_writes_markdown_and_counts(tmp_path):
     out = tmp_path / "plan.md"
+    stores = _stores(tmp_path)
     items = [_item("keep", name="Z_A"), _item("adapt", name="Z_B")]
-    summary = write_plan(items, str(out))
+    plan_id = _approved_plan_id(items, out, stores)
+    summary = write_plan(items, str(out), approval_id=plan_id, **stores)
     assert out.exists()
     text = out.read_text(encoding="utf-8")
     assert "| Z_A | keep |" in text and "| Z_B | adapt |" in text
@@ -216,16 +237,60 @@ def test_write_plan_writes_markdown_and_counts(tmp_path):
     assert summary["retire"] == 0
 
 
+def test_write_plan_without_approval_creates_pending_request(tmp_path):
+    out = tmp_path / "plan.md"
+    stores = _stores(tmp_path)
+    with pytest.raises(ApprovalError, match="PENDING") as exc:
+        write_plan([_item()], str(out), **stores)
+    assert not out.exists()
+    assert get(exc.value.approval_id, stores["approvals_path"])["status"] == "PENDING"
+
+
 def test_write_plan_rejects_empty_reason(tmp_path):
     with pytest.raises(ValueError, match="empty reason"):
-        write_plan([_item(reason="")], str(tmp_path / "plan.md"))
+        write_plan([_item(reason="")], str(tmp_path / "plan.md"), **_stores(tmp_path))
 
 
 def test_write_plan_rejects_bad_extension(tmp_path):
     with pytest.raises(ValueError, match="must end with"):
-        write_plan([_item()], str(tmp_path / "plan.txt"))
+        write_plan([_item()], str(tmp_path / "plan.txt"), **_stores(tmp_path))
 
 
-def test_write_plan_rejects_path_traversal():
+def test_write_plan_rejects_path_traversal(tmp_path):
     with pytest.raises(ValueError, match=r"\.\."):
-        write_plan([_item()], "../plan.md")
+        write_plan([_item()], "../plan.md", **_stores(tmp_path))
+
+
+def test_write_plan_refuses_changed_plan(tmp_path):
+    out = tmp_path / "plan.md"
+    stores = _stores(tmp_path)
+    plan_id = _approved_plan_id([_item(name="Z_A")], out, stores)
+    with pytest.raises(ApprovalError, match="plan changed"):
+        write_plan([_item(name="Z_OTHER")], str(out), approval_id=plan_id, **stores)
+    assert not out.exists()
+
+
+def test_write_plan_refuses_rejected_plan(tmp_path):
+    out = tmp_path / "plan.md"
+    stores = _stores(tmp_path)
+    items = [_item()]
+    with pytest.raises(ApprovalError) as exc:
+        write_plan(items, str(out), **stores)
+    reject(
+        exc.value.approval_id, "Lead Architect", "Scope unclear",
+        path=stores["approvals_path"], audit_path=stores["audit_path"],
+    )
+    with pytest.raises(ApprovalError, match="REJECTED"):
+        write_plan(items, str(out), approval_id=exc.value.approval_id, **stores)
+    assert not out.exists()
+
+
+def test_write_plan_needs_approved_retire_for_retire_items(tmp_path):
+    out = tmp_path / "plan.md"
+    stores = _stores(tmp_path)
+    retire_item = _item("retire", name="Z_OLD")
+    items = [retire_item]
+    plan_id = _approved_plan_id(items, out, stores)
+    with pytest.raises(ApprovalError, match="retire"):
+        write_plan(items, str(out), approval_id=plan_id, **stores)
+    assert not out.exists()

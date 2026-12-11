@@ -10,6 +10,10 @@ import json
 from pathlib import Path
 from typing import Any
 
+from src import approval
+from src.approval import DEFAULT_APPROVALS_PATH, ApprovalError, plan_hash
+from src.audit import DEFAULT_AUDIT_PATH
+
 MAX_BATCH_OBJECTS = 500
 VALID_LABELS = ("retire", "adapt", "keep")
 WAVE_BY_LABEL = {
@@ -172,11 +176,21 @@ def estimate_effort(classification: str, complexity_score: float) -> dict[str, A
     }
 
 
-def write_plan(classified_items: list[dict[str, Any]], output_path: str) -> dict[str, Any]:
+def write_plan(
+    classified_items: list[dict[str, Any]],
+    output_path: str,
+    approval_id: str | None = None,
+    approvals_path: Path | str = DEFAULT_APPROVALS_PATH,
+    audit_path: Path | str = DEFAULT_AUDIT_PATH,
+) -> dict[str, Any]:
     """Write a Markdown migration plan and return summary counts.
 
-    Every item must carry a non-empty `reason`. Approval gating is added
-    separately in the approval step; this function does not enforce it yet.
+    Every item must carry a non-empty `reason`. The write is gated:
+      - with no approval_id, a PENDING write_plan request is created and
+        PlanNotApprovedError is raised with its id;
+      - with an approval_id, that request must be APPROVED for this exact
+        plan (matched by hash), and every retire item must carry its own
+        APPROVED retire approval in `approval_id` on the item.
     """
     path = Path(output_path)
     if ".." in path.parts:
@@ -185,6 +199,33 @@ def write_plan(classified_items: list[dict[str, Any]], output_path: str) -> dict
         raise ValueError(f"output_path must end with one of {REPORT_EXTENSIONS}")
 
     counts = {label: 0 for label in VALID_LABELS}
+    for item in classified_items:
+        if not str(item.get("reason", "")).strip():
+            raise ValueError(f"item {item.get('name', '?')!r} has an empty reason")
+        if item.get("label") not in counts:
+            raise ValueError(f"invalid label for {item.get('name', '?')!r}: {item.get('label')}")
+
+    digest = plan_hash(classified_items, output_path)
+    if approval_id is None:
+        record = approval.request(
+            "write_plan", output_path, plan_digest=digest,
+            path=approvals_path, audit_path=audit_path,
+        )
+        raise ApprovalError(
+            f"plan {output_path!r} is PENDING approval", record["id"]
+        )
+
+    approval.require_approved(
+        approval_id, "write_plan", output_path, plan_digest=digest,
+        path=approvals_path, audit_path=audit_path,
+    )
+    for item in classified_items:
+        if item["label"] == "retire":
+            approval.require_approved(
+                item.get("approval_id"), "retire", item["name"],
+                path=approvals_path, audit_path=audit_path,
+            )
+
     lines = [
         "# Migration Plan",
         "",
@@ -192,11 +233,7 @@ def write_plan(classified_items: list[dict[str, Any]], output_path: str) -> dict
         "|---|---|---|---|---|",
     ]
     for item in classified_items:
-        reason = str(item.get("reason", "")).strip()
-        if not reason:
-            raise ValueError(f"item {item.get('name', '?')!r} has an empty reason")
-        if item["label"] not in counts:
-            raise ValueError(f"invalid label for {item['name']!r}: {item['label']}")
+        reason = str(item["reason"]).strip()
         counts[item["label"]] += 1
         lines.append(
             f"| {item['name']} | {item['label']} | {item['wave']} | "

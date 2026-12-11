@@ -38,7 +38,7 @@ def summarize(value: Any) -> Any:
 
 
 def log_event(
-    step: int,
+    step: int | str,
     tool: str,
     input_summary: Any,
     output_summary: Any,
