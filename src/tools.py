@@ -1,0 +1,217 @@
+"""Pure tool logic for the S/4HANA Migration Planner.
+
+The five tools from spec.md. No MCP wiring here, so tests and evals can
+import them directly.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+MAX_BATCH_OBJECTS = 500
+VALID_LABELS = ("retire", "adapt", "keep")
+WAVE_BY_LABEL = {
+    "retire": "Wave 0 Retire",
+    "keep": "Wave 1 Quick Keep",
+    "adapt": "Wave 2 Adapt",
+}
+# Effort model: base hours per label plus hours per complexity point.
+EFFORT_BASE_HOURS = {"retire": 0.5, "keep": 1.0, "adapt": 4.0}
+EFFORT_PER_COMPLEXITY = {"retire": 0.5, "keep": 1.0, "adapt": 2.0}
+# Unused for this many days with zero executions counts as retire.
+UNUSED_DAYS_THRESHOLD = 365
+
+REQUIRED_OBJECT_KEYS = (
+    "name",
+    "type",
+    "description",
+    "loc",
+    "last_used_days",
+    "exec_count",
+    "complexity_score",
+    "references",
+)
+REPORT_EXTENSIONS = (".md", ".json")
+
+
+def load_inventory(inventory_path: str) -> list[dict[str, Any]]:
+    """Read and validate a custom object inventory JSON file."""
+    path = Path(inventory_path)
+    if ".." in path.parts:
+        raise ValueError("inventory_path must not contain '..'")
+    if not path.is_file():
+        raise FileNotFoundError(f"inventory file not found: {inventory_path}")
+
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"inventory is not valid JSON: {exc}") from exc
+
+    if not isinstance(data, list):
+        raise ValueError("inventory must be a JSON array of objects")
+    if len(data) > MAX_BATCH_OBJECTS:
+        raise ValueError(
+            f"batch has {len(data)} objects; limit is {MAX_BATCH_OBJECTS}"
+        )
+
+    for index, obj in enumerate(data):
+        if not isinstance(obj, dict):
+            raise ValueError(f"object at index {index} is not a JSON object")
+        missing = [key for key in REQUIRED_OBJECT_KEYS if key not in obj]
+        if missing:
+            raise ValueError(
+                f"object {obj.get('name', index)!r} is missing fields: {missing}"
+            )
+    return data
+
+
+def match_simplification(
+    object_record: dict[str, Any], rules_path: str
+) -> list[dict[str, str]]:
+    """Return simplification rules whose object type appears in the object.
+
+    A rule matches when every underscore-separated part of its object_type
+    (e.g. "VBRK_VBRP" -> VBRK, VBRP) appears among the object's name parts
+    or its references.
+    """
+    rules = _load_rules(rules_path)
+    tokens = {part.upper() for part in str(object_record["name"]).split("_")}
+    tokens |= {str(ref).upper() for ref in object_record["references"]}
+
+    matches = []
+    for rule in rules:
+        parts = {part.upper() for part in rule["object_type"].split("_")}
+        if parts <= tokens:
+            matches.append(
+                {
+                    "rule_id": rule["rule_id"],
+                    "title": rule["title"],
+                    "sap_note": rule["sap_note"],
+                    "disposition": rule["disposition"],
+                }
+            )
+    return matches
+
+
+def classify_object(
+    object_record: dict[str, Any],
+    simplification_matches: list[dict[str, str]],
+    rules_path: str,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    """Label an object retire, adapt or keep, with a non-empty reason.
+
+    Rules:
+      - exec_count == 0 and last_used_days > UNUSED_DAYS_THRESHOLD -> retire
+      - otherwise any match with disposition ADAPT or REVIEW -> adapt
+      - otherwise -> keep
+
+    If `reason` is given it must be non-empty; otherwise a technical reason
+    is generated. Every rule ID must exist in the rules file.
+    """
+    if reason is not None and not reason.strip():
+        raise ValueError("reason must be non-empty")
+
+    known_ids = {rule["rule_id"] for rule in _load_rules(rules_path)}
+    unknown = [
+        match["rule_id"]
+        for match in simplification_matches
+        if match["rule_id"] not in known_ids
+    ]
+    if unknown:
+        raise ValueError(f"unknown simplification rule IDs: {unknown}")
+
+    name = object_record["name"]
+    exec_count = object_record["exec_count"]
+    last_used = object_record["last_used_days"]
+    rule_ids = [match["rule_id"] for match in simplification_matches]
+
+    if exec_count == 0 and last_used > UNUSED_DAYS_THRESHOLD:
+        label = "retire"
+        generated = (
+            f"{name} has 0 executions and was last used {last_used} days ago; "
+            "no active use to migrate"
+        )
+    elif any(m["disposition"] in ("ADAPT", "REVIEW") for m in simplification_matches):
+        label = "adapt"
+        generated = (
+            f"{name} matches simplification rule(s) {', '.join(rule_ids)} "
+            "that require changes for S/4HANA"
+        )
+    else:
+        label = "keep"
+        generated = (
+            f"{name} is actively used ({exec_count} executions) and has no "
+            "simplification matches"
+        )
+
+    return {
+        "name": name,
+        "label": label,
+        "reason": reason if reason is not None else generated,
+        "rule_ids": rule_ids,
+    }
+
+
+def estimate_effort(classification: str, complexity_score: float) -> dict[str, Any]:
+    """Estimate effort in hours and assign a migration wave."""
+    if classification not in VALID_LABELS:
+        raise ValueError(f"classification must be one of {VALID_LABELS}")
+    if complexity_score < 0:
+        raise ValueError("complexity_score must be >= 0")
+
+    hours = (
+        EFFORT_BASE_HOURS[classification]
+        + EFFORT_PER_COMPLEXITY[classification] * complexity_score
+    )
+    return {
+        "effort_hours": round(hours, 1),
+        "wave": WAVE_BY_LABEL[classification],
+    }
+
+
+def write_plan(classified_items: list[dict[str, Any]], output_path: str) -> dict[str, Any]:
+    """Write a Markdown migration plan and return summary counts.
+
+    Every item must carry a non-empty `reason`. Approval gating is added
+    separately in the approval step; this function does not enforce it yet.
+    """
+    path = Path(output_path)
+    if ".." in path.parts:
+        raise ValueError("output_path must not contain '..'")
+    if path.suffix not in REPORT_EXTENSIONS:
+        raise ValueError(f"output_path must end with one of {REPORT_EXTENSIONS}")
+
+    counts = {label: 0 for label in VALID_LABELS}
+    lines = [
+        "# Migration Plan",
+        "",
+        "| Object | Label | Wave | Effort (h) | Reason |",
+        "|---|---|---|---|---|",
+    ]
+    for item in classified_items:
+        reason = str(item.get("reason", "")).strip()
+        if not reason:
+            raise ValueError(f"item {item.get('name', '?')!r} has an empty reason")
+        if item["label"] not in counts:
+            raise ValueError(f"invalid label for {item['name']!r}: {item['label']}")
+        counts[item["label"]] += 1
+        lines.append(
+            f"| {item['name']} | {item['label']} | {item['wave']} | "
+            f"{item['effort_hours']} | {reason} |"
+        )
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return {"output_path": str(path), "total": len(classified_items), **counts}
+
+
+def _load_rules(rules_path: str) -> list[dict[str, Any]]:
+    path = Path(rules_path)
+    if ".." in path.parts:
+        raise ValueError("rules_path must not contain '..'")
+    if not path.is_file():
+        raise FileNotFoundError(f"rules file not found: {rules_path}")
+    return json.loads(path.read_text(encoding="utf-8"))
