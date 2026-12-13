@@ -94,6 +94,48 @@ These override the default file locations. The tests use them so they never touc
 | `MIGRATION_AUDIT` | `audit.jsonl` in the repo folder |
 | `MIGRATION_PLAN` | `output/migration_plan.md` |
 
+## MCP server
+
+`s12-planner` is a [Model Context Protocol](https://modelcontextprotocol.io) server that exposes the planning steps as tools, so an MCP client such as Claude Code can run them. It is thin wiring in `src/mcp_tools/server.py`: every tool calls the same functions in `src/tools.py` and `src/approval.py` that the UI and command-line agent use. It adds no rules of its own.
+
+### The six tools
+
+| Tool | What it does |
+|---|---|
+| `load_inventory` | Loads and validates an inventory JSON file. Defaults to `data/custom_inventory.json`. |
+| `match_simplification` | Returns the simplification rules that match one object. |
+| `classify_object` | Labels one object `retire`, `adapt` or `keep`. A non-empty reason is required, and rule IDs must exist in `simplification_rules.json`. |
+| `estimate_effort` | Returns effort in hours and a wave for a label and complexity score. |
+| `get_approval_status` | Read-only. Returns the status of an approval request. |
+| `write_plan` | With no `approval_id`, creates a PENDING plan approval and returns its ID without writing anything. With the ID of an APPROVED request for this exact plan, writes the Markdown plan. |
+
+### Why approve and reject are not exposed
+
+Approval is the human gate. If the agent could approve its own retire labels or its own plan, the gate would do nothing. So the server registers no approve or reject tool. Decisions are made in the Streamlit UI under a named approver. The test `test_exposes_exactly_the_six_tools_and_no_approval_tools` in `tests/test_mcp_server.py` fails if an approve or reject tool is added.
+
+Every MCP tool call, including a failed one, is appended to `audit.jsonl` with the tool name `mcp.<name>`.
+
+### Connect a client
+
+The repository's `.mcp.json` registers the server:
+
+```json
+{
+  "mcpServers": {
+    "s12-planner": {
+      "command": "python",
+      "args": ["-m", "src.mcp_tools.server"]
+    }
+  }
+}
+```
+
+1. Install the dependency: `python -m pip install -r requirements.txt`.
+2. Open the repository in Claude Code. Approve the project server when prompted.
+3. Run `/mcp` to confirm that `s12-planner` is connected and lists the six tools.
+
+The server must run from the repository root, because it imports the `src` package. The approval and audit files default to the repository folder, and the environment variables in the table above can move them.
+
 ## Limitations
 
 - **No authentication.** The approver is a name typed into the page. Anyone with access to the app can approve anything. This is a planning prototype for a single user, not a controlled approval system.
