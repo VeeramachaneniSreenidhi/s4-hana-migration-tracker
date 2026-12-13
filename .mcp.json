@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "s12-planner": {
+      "command": "python",
+      "args": ["-m", "src.mcp_tools.server"]
+    }
+  }
+}
