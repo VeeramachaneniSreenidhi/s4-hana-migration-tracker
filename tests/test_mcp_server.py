@@ -33,6 +33,7 @@ def paths(tmp_path, monkeypatch):
     audit = tmp_path / "audit.jsonl"
     monkeypatch.setattr(mcp_server, "APPROVALS_PATH", approvals)
     monkeypatch.setattr(mcp_server, "AUDIT_PATH", audit)
+    monkeypatch.setattr(mcp_server, "ALLOWED_ROOTS", [mcp_server.ROOT, tmp_path])
     return approvals, audit, tmp_path
 
 

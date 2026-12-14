@@ -31,6 +31,19 @@ from src.audit import DEFAULT_AUDIT_PATH, log_event
 # Module-level paths so tests can redirect writes to a temporary directory.
 APPROVALS_PATH: Path = DEFAULT_APPROVALS_PATH
 AUDIT_PATH: Path = DEFAULT_AUDIT_PATH
+# Claude may only read or write files inside these folders (least privilege).
+ROOT: Path = Path(__file__).resolve().parent.parent.parent
+ALLOWED_ROOTS: list[Path] = [ROOT]
+
+
+def _check_inside_project(path: str, field: str) -> None:
+    """Refuse any path outside ALLOWED_ROOTS, including absolute paths."""
+    candidate = Path(path)
+    if not candidate.is_absolute():
+        candidate = ROOT / candidate
+    resolved = candidate.resolve()
+    if not any(resolved.is_relative_to(root.resolve()) for root in ALLOWED_ROOTS):
+        raise ValueError(f"{field} must be inside the project folder: {path}")
 
 _STATE_BY_STATUS = {PENDING: "pending", APPROVED: "approved", REJECTED: "rejected"}
 
@@ -86,6 +99,7 @@ def _audited(tool_name: str) -> Callable[[F], F]:
 @_audited("load_inventory")
 def load_inventory(inventory_path: str = str(DEFAULT_INVENTORY)) -> list[dict[str, Any]]:
     """Load and validate a custom ABAP object inventory (JSON array)."""
+    _check_inside_project(inventory_path, "inventory_path")
     return tools.load_inventory(inventory_path)
 
 
@@ -95,6 +109,7 @@ def match_simplification(
     object_record: dict[str, Any], rules_path: str = str(DEFAULT_RULES)
 ) -> list[dict[str, str]]:
     """Return the S/4HANA simplification rules that match one object."""
+    _check_inside_project(rules_path, "rules_path")
     return tools.match_simplification(object_record, rules_path)
 
 
@@ -107,6 +122,7 @@ def classify_object(
     reason: str | None = None,
 ) -> dict[str, Any]:
     """Label an object retire, adapt or keep, with a non-empty reason."""
+    _check_inside_project(rules_path, "rules_path")
     return tools.classify_object(
         object_record, simplification_matches, rules_path, reason
     )
@@ -169,6 +185,7 @@ def write_plan(
     With no approval_id, a PENDING write_plan request is created and its id
     is returned; a human must approve it in the UI before calling again.
     """
+    _check_inside_project(output_path, "output_path")
     try:
         summary = tools.write_plan(
             classified_items,

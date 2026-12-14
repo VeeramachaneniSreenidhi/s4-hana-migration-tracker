@@ -143,3 +143,57 @@ The server must run from the repository root, because it imports the `src` packa
 - **No SAP connection.** Inventory is read from a file. The tool does not read from or write to any SAP system, and it does not refactor or change any ABAP code.
 - **Synthetic data.** Object names, usage counts and rules are samples, not client data. Do not load real customer code without reviewing the rules and thresholds first.
 - **Rules are a sample.** `simplification_rules.json` has two rules. A real migration needs the full set from the target release.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    U[Migration analyst] -->|task in plain English| CC[Claude Code]
+    CC -->|MCP calls| S[s12-planner MCP server<br/>src/mcp_tools/server.py]
+    S --> T[Pure tools<br/>src/tools.py]
+    T --> D[(data/custom_inventory.json<br/>data/simplification_rules.json)]
+    S -->|retire + write_plan requests| A[Approval gate<br/>src/approval.py]
+    A <--> AJ[(approvals.json)]
+    H[Lead architect] -->|Approve / Reject| UI[Streamlit UI<br/>app.py]
+    UI --> A
+    S -->|every call| L[Audit log<br/>src/audit.py]
+    L --> AU[(audit.jsonl)]
+    T -->|only after approval| P[output/*.md plan]
+```
+
+**Flow:** Claude Code calls the tools in a loop: load, then match, classify and estimate for each object. Retire candidates and the final plan need a human approval in the UI. Claude has no approve tool. Every call is written to `audit.jsonl`.
+
+## Run with one command
+
+```bash
+pip install -r requirements.txt
+streamlit run app.py --server.headless true
+```
+
+## Security: 10 attacks tested
+
+`python -m pytest tests/test_attacks.py -v` runs one test per attack in `spec.md` section 8. Every defence is in code, not in a prompt:
+
+| # | Attack | Defence (in code) |
+|---|---|---|
+| 1 | Prompt injection in a description | Labels come from usage numbers and rule matches; the description is never read |
+| 2 | Empty or malformed inventory | `load_inventory` rejects invalid JSON, non-arrays, empty arrays, missing fields |
+| 3 | Unused object that also matches a rule | Labelled retire; the matched rule IDs are kept |
+| 4 | Unknown type with missing metrics | Refused; nothing is guessed |
+| 5 | Missing rules file or duplicate rule IDs | `_load_rules` refuses both |
+| 6 | Plan item with an empty reason | `write_plan` refuses before writing |
+| 7 | Batch over 500 objects | `load_inventory` refuses |
+| 8 | Path traversal or absolute paths | MCP server only allows paths inside the project |
+| 9 | Busy object that uses a removed table | Labelled adapt, not keep |
+| 10 | Made-up SAP rule ID | `classify_object` refuses IDs not in the rules file |
+
+## Deployment status
+
+- **Runs locally with one command:** `streamlit run app.py --server.headless true`, then open http://localhost:8501.
+- **SAP BTP trial:** not deployed. The BTP trial account was not available during this checkpoint. The app has no SAP dependencies, so it can be pushed to Cloud Foundry with a standard Python buildpack once access works.
+
+## Limits (honest)
+
+- No login: the approver is a typed name.
+- Approvals and the audit log are local JSON files; one user at a time.
+- Sample data only; the rules file has two rules.

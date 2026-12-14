@@ -40,6 +40,7 @@ REQUIRED_OBJECT_KEYS = (
     "references",
 )
 REPORT_EXTENSIONS = (".md", ".json")
+RULE_KEYS = ("rule_id", "object_type", "title", "sap_note", "disposition")
 
 
 def load_inventory(inventory_path: str) -> list[dict[str, Any]]:
@@ -57,6 +58,8 @@ def load_inventory(inventory_path: str) -> list[dict[str, Any]]:
 
     if not isinstance(data, list):
         raise ValueError("inventory must be a JSON array of objects")
+    if not data:
+        raise ValueError("inventory is empty")
     if len(data) > MAX_BATCH_OBJECTS:
         raise ValueError(
             f"batch has {len(data)} objects; limit is {MAX_BATCH_OBJECTS}"
@@ -311,4 +314,18 @@ def _load_rules(rules_path: str) -> list[dict[str, Any]]:
         raise ValueError("rules_path must not contain '..'")
     if not path.is_file():
         raise FileNotFoundError(f"rules file not found: {rules_path}")
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        rules = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"rules file is not valid JSON: {exc}") from exc
+    if not isinstance(rules, list) or not rules:
+        raise ValueError("rules file must be a non-empty JSON array")
+    seen: set[str] = set()
+    for index, rule in enumerate(rules):
+        missing = [key for key in RULE_KEYS if key not in rule]
+        if missing:
+            raise ValueError(f"rule at index {index} is missing fields: {missing}")
+        if rule["rule_id"] in seen:
+            raise ValueError(f"duplicate rule ID in rules file: {rule['rule_id']}")
+        seen.add(rule["rule_id"])
+    return rules
