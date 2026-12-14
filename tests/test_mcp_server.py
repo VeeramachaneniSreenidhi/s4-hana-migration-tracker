@@ -22,6 +22,7 @@ EXPECTED_TOOLS = {
     "classify_object",
     "estimate_effort",
     "get_approval_status",
+    "request_retire_approval",
     "write_plan",
 }
 

@@ -209,6 +209,39 @@ def _plan_section() -> None:
             mime="text/markdown",
         )
 
+def _agent_plan_section() -> None:
+    """Plan requests made by Claude through the MCP write_plan tool."""
+    own_id = st.session_state.get("plan_id")
+    records = [
+        r for r in approval.list_requests("write_plan", path=APPROVALS_PATH)
+        if r["id"] != own_id
+    ]
+    if not records:
+        return
+    st.subheader("Plan requests from Claude (MCP)")
+    for record in records:
+        with st.container(border=True):
+            st.markdown(
+                f"**{record['subject']}** — id `{record['id']}` — status: `{record['status']}`"
+            )
+            if record["status"] != approval.PENDING:
+                if record["approver"]:
+                    st.caption(f"Decided by {record['approver']}. {record['reason'] or ''}")
+                continue
+            cols = st.columns([1, 2, 1])
+            if cols[0].button("Approve", key=f"approve_plan_{record['id']}"):
+                if _require_approver() and _decide_retire(record, "approve"):
+                    st.rerun()
+            reason = cols[1].text_input("Rejection reason", key=f"plan_reason_{record['id']}")
+            if cols[2].button("Reject", key=f"reject_plan_{record['id']}"):
+                if _require_approver() and _decide_retire(record, "reject", reason):
+                    st.rerun()
+
+
+
+
+
+
 
 def _audit_section() -> None:
     st.subheader("Audit log")
@@ -235,6 +268,7 @@ def main() -> None:
     _results_section()
     _retire_section()
     _plan_section()
+    _agent_plan_section()
     _audit_section()
 
     st.divider()

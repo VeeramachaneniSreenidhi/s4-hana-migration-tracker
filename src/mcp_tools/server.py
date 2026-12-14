@@ -136,6 +136,25 @@ def get_approval_status(approval_id: str) -> dict[str, Any]:
         "approver": record["approver"],
         "reason": record["reason"],
     }
+@mcp.tool(name="request_retire_approval")
+@_audited("request_retire_approval")
+def request_retire_approval(object_name: str) -> dict[str, Any]:
+    """Ask a human to approve retiring one object. Creates a PENDING request.
+
+    Call this for every object labelled retire, then put the returned
+    approval_id on that item before calling write_plan. This tool cannot
+    approve anything; a human approves or rejects in the UI.
+    """
+    record = approval.request(
+        "retire", object_name, path=APPROVALS_PATH, audit_path=AUDIT_PATH
+    )
+    return {"approval_id": record["id"], "status": record["status"]}
+
+
+
+
+
+
 
 
 @mcp.tool(name="write_plan")
