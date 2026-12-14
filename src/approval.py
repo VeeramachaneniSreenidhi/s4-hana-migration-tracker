@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -261,7 +262,20 @@ def _save(path: Path | str, records: list[dict[str, Any]]) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     temp = target.with_suffix(target.suffix + ".tmp")
     temp.write_text(json.dumps(records, indent=2, ensure_ascii=False), encoding="utf-8")
-    os.replace(temp, target)
+    _replace_with_retry(temp, target)
+
+
+def _replace_with_retry(temp: Path, target: Path, attempts: int = 20) -> None:
+    """os.replace, retried briefly: on Windows another process reading the
+    file (a second Streamlit app, the MCP server, antivirus) can lock it."""
+    for attempt in range(attempts):
+        try:
+            os.replace(temp, target)
+            return
+        except PermissionError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(0.1)
 
 
 def _now() -> str:
