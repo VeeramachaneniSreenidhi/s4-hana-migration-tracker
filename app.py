@@ -32,10 +32,17 @@ def _approver() -> str:
 
 
 def _require_approver() -> bool:
-    if _approver():
-        return True
-    st.error("Enter the approver name at the top of the page first.")
-    return False
+    if not _approver():
+        st.error("Enter the approver name at the top of the page first.")
+        return False
+    try:
+        approval.verify_approver(
+            _approver(), st.session_state.get("approver_pin", ""), audit_path=AUDIT_PATH
+        )
+    except ApprovalError as exc:
+        st.error(f"Not allowed: {exc}")
+        return False
+    return True
 
 
 def _plan_items() -> list[dict]:
@@ -261,6 +268,7 @@ def main() -> None:
     st.title("S/4HANA Migration Planner")
 
     st.text_input("Approver name", key="approver", placeholder="e.g. Lead SAP Solution Architect")
+    st.text_input("Approver PIN", key="approver_pin", type="password")
 
     if st.button("Run agent", type="primary"):
         _run_agent()

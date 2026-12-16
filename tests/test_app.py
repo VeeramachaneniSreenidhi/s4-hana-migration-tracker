@@ -20,6 +20,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("MIGRATION_APPROVALS", str(paths["approvals"]))
     monkeypatch.setenv("MIGRATION_AUDIT", str(paths["audit"]))
     monkeypatch.setenv("MIGRATION_PLAN", str(paths["plan"]))
+    monkeypatch.setenv("MIGRATION_APPROVER", "Lead Architect")
+    monkeypatch.setenv("MIGRATION_APPROVER_PIN", "2468")
     return paths
 
 
@@ -36,6 +38,12 @@ def _button(at, label):
 def _retire_ids(env):
     records = json.loads(env["approvals"].read_text(encoding="utf-8"))
     return [r["id"] for r in records if r["kind"] == "retire"]
+
+
+def _sign_in(at, name="Lead Architect", pin="2468"):
+    at.text_input(key="approver").input(name).run()
+    at.text_input(key="approver_pin").input(pin).run()
+    return at
 
 
 def _run_agent(at):
@@ -70,17 +78,17 @@ def test_approve_without_approver_is_refused(env):
 
 def test_approve_with_approver_records_decision(env):
     at = _run_agent(_app())
-    at.text_input(key="approver").input("Asha Keyes").run()
+    _sign_in(at)
     retire_id = _retire_ids(env)[0]
     at.button(key=f"approve_{retire_id}").click().run()
     record = approval.get(retire_id, env["approvals"])
     assert record["status"] == "APPROVED"
-    assert record["approver"] == "Asha Keyes"
+    assert record["approver"] == "Lead Architect"
 
 
 def test_reject_without_reason_is_refused(env):
     at = _run_agent(_app())
-    at.text_input(key="approver").input("Lead Architect").run()
+    _sign_in(at)
     retire_id = _retire_ids(env)[0]
     at.button(key=f"reject_{retire_id}").click().run()
     assert any("reason" in e.value for e in at.error)
@@ -89,7 +97,7 @@ def test_reject_without_reason_is_refused(env):
 
 def test_write_plan_refuses_until_plan_approved(env):
     at = _run_agent(_app())
-    at.text_input(key="approver").input("Lead Architect").run()
+    _sign_in(at)
     assert _button(at, "Write plan").disabled
 
     for retire_id in _retire_ids(env):
@@ -104,7 +112,7 @@ def test_write_plan_refuses_until_plan_approved(env):
 
 def test_plan_written_after_all_approvals_and_downloadable(env):
     at = _run_agent(_app())
-    at.text_input(key="approver").input("Lead Architect").run()
+    _sign_in(at)
     for retire_id in _retire_ids(env):
         at.button(key=f"approve_{retire_id}").click().run()
 
@@ -145,7 +153,7 @@ def test_audit_raw_json_is_in_expander_and_matches_table(env):
 
 def test_reset_demo_clears_store_audit_and_plan(env):
     at = _run_agent(_app())
-    at.text_input(key="approver").input("Lead Architect").run()
+    _sign_in(at)
     for retire_id in _retire_ids(env):
         at.button(key=f"approve_{retire_id}").click().run()
     _button(at, "Request plan approval").click().run()
@@ -169,7 +177,7 @@ def test_plan_requires_all_retires_decided(env):
 
 def test_approve_one_reject_one_then_plan_writes_with_review_section(env):
     at = _run_agent(_app())
-    at.text_input(key="approver").input("Lead Architect").run()
+    _sign_in(at)
     first, second = _retire_ids(env)
     at.button(key=f"approve_{first}").click().run()
     at.text_input(key=f"reason_{second}").input("Still needed for the audit trail").run()
@@ -187,3 +195,29 @@ def test_approve_one_reject_one_then_plan_writes_with_review_section(env):
     assert "## Retire rejected - keep for review" in text
     review = text.split("## Retire rejected - keep for review")[1]
     assert "Still needed for the audit trail" in review
+
+
+def test_other_person_cannot_approve(env):
+    at = _run_agent(_app())
+    _sign_in(at, name="Nijayithi Nikhith", pin="2468")
+    retire_id = _retire_ids(env)[0]
+    at.button(key=f"approve_{retire_id}").click().run()
+    assert any("Not allowed" in e.value for e in at.error)
+    assert approval.get(retire_id, env["approvals"])["status"] == "PENDING"
+
+
+def test_wrong_pin_cannot_approve(env):
+    at = _run_agent(_app())
+    _sign_in(at, pin="0000")
+    retire_id = _retire_ids(env)[0]
+    at.button(key=f"approve_{retire_id}").click().run()
+    assert any("Not allowed" in e.value for e in at.error)
+    assert approval.get(retire_id, env["approvals"])["status"] == "PENDING"
+
+
+def test_no_approver_configured_blocks_everyone(env, monkeypatch, tmp_path):
+    monkeypatch.delenv("MIGRATION_APPROVER")
+    monkeypatch.delenv("MIGRATION_APPROVER_PIN")
+    monkeypatch.setattr(approval, "APPROVER_CONFIG_PATH", tmp_path / "none.json")
+    with pytest.raises(approval.ApprovalError, match="no approver is configured"):
+        approval.verify_approver("Lead Architect", "2468", audit_path=tmp_path / "a.jsonl")

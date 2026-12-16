@@ -2,6 +2,7 @@
 audit.jsonl
 approvals.json
 approvals.json.tmp
+approver_config.json
 output/
 
 # Python

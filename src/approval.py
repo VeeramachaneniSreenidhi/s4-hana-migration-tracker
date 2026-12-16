@@ -13,6 +13,7 @@ change is written to the audit log. The approver name is logged as given.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
 import time
@@ -28,6 +29,8 @@ PENDING = "PENDING"
 APPROVED = "APPROVED"
 REJECTED = "REJECTED"
 KINDS = ("retire", "write_plan")
+# Who may approve. Set once with:  python -m src.set_approver
+APPROVER_CONFIG_PATH = Path(__file__).resolve().parent.parent / "approver_config.json"
 
 
 class ApprovalError(Exception):
@@ -199,6 +202,54 @@ def require_approved(
     if problem:
         _refuse(kind, subject, approval_id, problem, audit_path)
         raise ApprovalError(f"{kind} refused: {problem}", approval_id)
+
+
+def pin_hash(pin: str) -> str:
+    """SHA-256 of a PIN. Only the hash is stored, never the PIN itself."""
+    return hashlib.sha256(pin.encode("utf-8")).hexdigest()
+
+
+def _approver_config() -> tuple[str, str] | None:
+    """Return (approver name, PIN hash), or None if nobody is configured."""
+    name = os.environ.get("MIGRATION_APPROVER")
+    pin = os.environ.get("MIGRATION_APPROVER_PIN")
+    if name and pin:
+        return name.strip(), pin_hash(pin)
+    if APPROVER_CONFIG_PATH.exists():
+        data = json.loads(APPROVER_CONFIG_PATH.read_text(encoding="utf-8"))
+        return str(data["name"]).strip(), str(data["pin_sha256"])
+    return None
+
+
+def verify_approver(
+    name: str, pin: str, audit_path: Path | str = DEFAULT_AUDIT_PATH
+) -> None:
+    """Raise ApprovalError unless name and PIN match the configured approver.
+
+    Fails closed: if no approver is configured, nobody can approve.
+    Every refused attempt is written to the audit log.
+    """
+    config = _approver_config()
+    if config is None:
+        problem = "no approver is configured; run: python -m src.set_approver"
+    else:
+        allowed_name, allowed_hash = config
+        name_ok = name.strip().casefold() == allowed_name.casefold()
+        pin_ok = hmac.compare_digest(pin_hash(pin or ""), allowed_hash)
+        problem = None if (name_ok and pin_ok) else (
+            f"only {allowed_name} can approve or reject, with the correct PIN"
+        )
+    if problem:
+        log_event(
+            step="approval",
+            tool="approval.verify_approver",
+            input_summary={"approver": name},
+            output_summary={"refused": problem},
+            decision="refused",
+            approval_state="rejected",
+            path=audit_path,
+        )
+        raise ApprovalError(problem)
 
 
 def _refuse(
